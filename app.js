@@ -20,7 +20,7 @@ function save() { try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e)
 save();
 try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 
-const V = {screen:'houses', house:null, tab:'overview', cat:'Vastu', floor:'Ground', zone:null, sheet:null, picked:null, sugg:null};
+const V = {screen:'houses', house:null, tab:'overview', cat:'Vastu', floor:'Ground', zone:null, sheet:null, picked:null, sugg:null, todo:false, info:new Set(), note:new Set()};
 let syncing = false, status = {k:'wait', t:'Starting…'}, heading = null, tok = null, tokExp = 0, tokenClient = null;
 
 /* ---------- plan photos kept on the phone (IndexedDB) ---------- */
@@ -331,14 +331,37 @@ function must(h) {
     return `<div class="card"><b>${esc(m.name)}</b><span class="sm mut">${esc(m.how)}</span><div class="yn">${b('Yes', '')}${b('Maybe', 'may')}${b('No', 'no')}</div>
     ${whoLine(h.name, m.name, 'val', {fname:'Answer'})}<textarea data-n="${esc(m.name)}" aria-label="Notes for ${esc(m.name)}" placeholder="Notes">${esc(n)}</textarea>${whoLine(h.name, m.name, 'notes', {fname:'Notes'})}</div>`; }).join('');
 }
+const VGROUPS = [
+  {key:'out', title:'Outside, before going in', hint:'Score these standing at the street.', pre:['Regular plot','Plot higher','No T-junction','Street aligned','More open space','Rainwater tank']},
+  {key:'grid', title:'From the room grid', hint:'Tag rooms in Viewing and these fill themselves in. Just confirm them here.', pre:['Main door in','Kitchen in the southeast','Toilets in','Staircase in','Living room in','Boiler or heat pump','Children','Study or office']},
+  {key:'in', title:'Inside, while walking round', hint:'Score these room by room.', pre:null}];
+const vgroup = name => (VGROUPS.find(g => g.pre && g.pre.some(p => name.startsWith(p))) || VGROUPS[2]).key;
+function critRow(h, c) {
+  const v = value(h.name, c.name, 'val'), n = value(h.name, c.name, 'notes'), k = h.name + '|' + c.name;
+  const pads = [0,1,2,3,4,5].map(x => `<button aria-pressed="${v !== '' && +v === x}" data-a="set" data-i="${esc(c.name)}" data-v="${x}" data-fn="Score" aria-label="${esc(c.name)}: ${x}">${x}</button>`).join('');
+  const info = V.info.has(k), note = V.note.has(k) || n !== '';
+  return `<div class="crow${v === '' ? '' : ' done'}"><div class="ctop"><span class="cname">${esc(c.name)}</span><span class="cw">×${c.w}</span>
+    <button class="ibtn" data-a="info" data-k="${esc(k)}" aria-expanded="${info}" aria-label="How to score ${esc(c.name)}">ⓘ</button>
+    ${note ? '' : `<button class="ibtn" data-a="note" data-k="${esc(k)}" aria-label="Add a note to ${esc(c.name)}">＋ note</button>`}</div>
+    ${info ? `<div class="sm mut">${esc(c.how)}</div>` : ''}
+    <div class="pads">${pads}</div>
+    ${v !== '' ? `<button class="clr" data-a="set" data-i="${esc(c.name)}" data-v="" data-fn="Score">Clear</button>` : ''}
+    ${note ? `<textarea data-n="${esc(c.name)}" aria-label="Notes for ${esc(c.name)}" placeholder="Note">${esc(n)}</textarea>` : ''}
+    ${whoLine(h.name, c.name, 'val', {fname:'Score'})}</div>`;
+}
 function crit(h) {
   const cs = [...new Set(h.crit.map(c => c.cat))]; if (!cs.includes(V.cat)) V.cat = cs[0];
-  const chips = `<div class="cats">${cs.map(c => `<button aria-pressed="${V.cat === c}" data-a="cat" data-c="${esc(c)}">${esc(c)} ${h.crit.filter(x => x.cat === c).length}</button>`).join('')}</div>`;
-  return chips + h.crit.filter(c => c.cat === V.cat).map(c => { const v = value(h.name, c.name, 'val'), n = value(h.name, c.name, 'notes');
-    const pads = [0,1,2,3,4,5].map(x => `<button aria-pressed="${v !== '' && +v === x}" data-a="set" data-i="${esc(c.name)}" data-v="${x}" data-fn="Score">${x}</button>`).join('');
-    return `<div class="card"><div class="row"><b>${esc(c.name)}</b><span class="sm mut">×${c.w}</span></div><span class="sm mut">${esc(c.how)}</span><div class="pads">${pads}</div>
-    ${v !== '' ? `<button class="sm" style="align-self:flex-start;border:0;background:none;color:var(--teal);min-height:32px" data-a="set" data-i="${esc(c.name)}" data-v="" data-fn="Score">Clear score</button>` : ''}
-    ${whoLine(h.name, c.name, 'val', {fname:'Score'})}<textarea data-n="${esc(c.name)}" aria-label="Notes for ${esc(c.name)}" placeholder="Notes">${esc(n)}</textarea>${whoLine(h.name, c.name, 'notes', {fname:'Notes'})}</div>`; }).join('');
+  const done = c => value(h.name, c.name, 'val') !== '';
+  const chips = `<div class="cats">${cs.map(c => { const all = h.crit.filter(x => x.cat === c); return `<button aria-pressed="${V.cat === c}" data-a="cat" data-c="${esc(c)}">${esc(c)} ${all.filter(done).length}/${all.length}</button>`; }).join('')}</div>
+   <label class="todo"><input type="checkbox" data-f="todo" ${V.todo ? 'checked' : ''}> To do only</label>`;
+  const list = h.crit.filter(c => c.cat === V.cat && (!V.todo || !done(c)));
+  if (!list.length) return chips + `<div class="card mut">${V.todo ? 'All scored here. Untick “To do only” to review them.' : 'Nothing in this category.'}</div>`;
+  if (V.cat !== 'Vastu') return chips + `<div class="card clist">${list.map(c => critRow(h, c)).join('')}</div>`;
+  return chips + VGROUPS.map(g => { const items = list.filter(c => vgroup(c.name) === g.key); if (!items.length) return '';
+    const all = h.crit.filter(c => c.cat === 'Vastu' && vgroup(c.name) === g.key);
+    return `<div class="card clist"><div class="row"><b>${esc(g.title)}</b><span class="sm mut">${all.filter(done).length}/${all.length}</span></div><span class="sm mut">${esc(g.hint)}</span>
+      ${g.key === 'grid' ? '<button class="btn" data-a="tab" data-t="rooms" style="align-self:flex-start">Open the room grid</button>' : ''}
+      ${items.map(c => critRow(h, c)).join('')}</div>`; }).join('');
 }
 
 /* ---------- viewing: compass, grid, floor plan ---------- */
@@ -351,17 +374,30 @@ function zoneState(rs, z) {
   if (z === 'NE' && rs.some(r => ['Main door','Shrine','Open / garden','Study','Living'].includes(r)) || z === 'SW' && rs.includes('Master bedroom') || z === 'SE' && rs.includes('Kitchen') || z === 'NW' && rs.some(r => ['Toilet / bath','Living'].includes(r))) return 'good';
   return 'has';
 }
-let compassMsg = 'Turn on the compass, or tap the squares.', compassOn = false, lastPaint = 0;
+let compassMsg = 'Turn on the compass, or tap the squares.', compassOn = false;
+let smooth = null, rafOn = false;
 function onOri(e) {
   let h = null;
   if (e.webkitCompassHeading != null) h = e.webkitCompassHeading;
   else if (e.absolute && e.alpha != null) h = (360 - e.alpha + ((screen.orientation && screen.orientation.angle) || 0)) % 360;
   if (h == null) return;
-  const prev = heading; heading = h; const now = Date.now();
-  if (prev != null && (Math.abs(prev - h) < 3 || now - lastPaint < 250) && zoneOf(prev) === zoneOf(h)) return;
-  lastPaint = now;
-  if (V.tab === 'rooms' && V.screen === 'house' && !V.sheet && !(document.activeElement && document.activeElement.tagName === 'TEXTAREA')) { const y = scrollY; render(); scrollTo(0, y); }
+  const first = heading == null; heading = h;
+  if (first) { smooth = h; render(); }
+  if (!rafOn) { rafOn = true; requestAnimationFrame(tick); }
 }
+function tick() {
+  rafOn = false; if (heading == null) return;
+  const d = ((heading - smooth + 540) % 360) - 180;          // shortest way round
+  if (Math.abs(d) > 0.3) { smooth = (smooth + d * 0.25 + 360) % 360; rafOn = true; requestAnimationFrame(tick); }
+  const nd = document.getElementById('needle'), tx = document.getElementById('hdg');
+  if (nd) nd.style.transform = `rotate(${smooth}deg)`;
+  if (tx) tx.textContent = `${zoneOf(smooth)} ${Math.round(smooth)}°`;
+  const z = zoneOf(smooth);
+  if (z !== lastZone && V.tab === 'rooms' && V.screen === 'house' && !V.sheet && !(document.activeElement && document.activeElement.tagName === 'TEXTAREA')) {
+    lastZone = z; const y = scrollY; render(); scrollTo(0, y);
+  }
+}
+let lastZone = null;
 async function startCompass() {
   if (compassOn) return; compassOn = true; compassMsg = 'Waiting for the compass…'; render();
   try { if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') await DeviceOrientationEvent.requestPermission(); } catch (e) {}
@@ -376,7 +412,7 @@ async function ensurePlan(key, fileId) {
 }
 function rooms(h) {
   const tagged = ZONES.flat().filter(z => roomsOf(h.name, V.floor, z).length).length;
-  const pz = heading != null ? zoneOf(heading) : null;
+  const hd = smooth != null ? smooth : heading, pz = hd != null ? zoneOf(hd) : null;
   const cells = ZONES.flat().map(z => { const rs = roomsOf(h.name, V.floor, z), st = zoneState(rs, z);
     return `<button class="z ${st} ${pz === z ? 'point' : ''}" data-a="zone" data-z="${z}" aria-label="${ZNAME[z]} zone${rs.length ? ': ' + esc(rs.join(', ')) : ', empty'}"><small>${z === 'C' ? 'CENTRE' : z}${pz === z ? ' · POINTING' : ''}</small><span>${rs.length ? esc(rs.join(', ')) : '+'}</span></button>`; }).join('');
   const key = h.name + '|' + V.floor, fileId = String(value(h.name, '', 'rooms', {floor:V.floor, zone:'PLAN'}) || '');
@@ -388,7 +424,7 @@ function rooms(h) {
   const planCtl = (fileId || queued) ? `<div class="row" style="flex-wrap:wrap;justify-content:flex-start;gap:6px"><span class="sm mut" style="width:100%">Turn the plan until its north arrow points up, then tap the rooms on it.${queued ? ' Uploads at the next sync.' : ''}</span>
     <button class="btn" data-a="rot" data-d="-90" aria-label="Rotate left 90 degrees">⟲ 90°</button><button class="btn" data-a="rot" data-d="-15" aria-label="Rotate left 15 degrees">⟲ 15°</button><button class="btn" data-a="rot" data-d="15" aria-label="Rotate right 15 degrees">⟳ 15°</button><button class="btn" data-a="rot" data-d="90" aria-label="Rotate right 90 degrees">⟳ 90°</button><button class="btn" data-a="rmplan">Remove plan</button></div>`
     : `<label class="btn filebtn">Add floor-plan photo<input type="file" accept="image/*" data-f="plan" aria-label="Add a floor-plan photo"></label>`;
-  const comp = heading != null ? `<div class="compass"><div class="dial"><em>N</em><i style="transform:rotate(${Math.round(heading)}deg)"></i></div><div><div class="sm mut">Phone points</div><div class="num" style="font-size:34px">${zoneOf(heading)} ${Math.round(heading)}°</div><button class="btn dark" data-a="zone" data-z="${zoneOf(heading)}">Tag this zone</button></div></div>`
+  const comp = heading != null ? `<div class="compass"><div class="dial"><em>N</em><i id="needle" style="transform:rotate(${hd}deg)"></i></div><div><div class="sm mut">Phone points</div><div class="num" id="hdg" style="font-size:34px">${pz} ${Math.round(hd)}°</div><button class="btn dark" data-a="zonept">Tag this zone</button></div></div>`
     : `<div class="row"><span class="sm mut">${esc(compassMsg)}</span><button class="btn" data-a="compass">Turn on compass</button></div>`;
   return `<div class="card"><b>Where each room sits</b><span class="sm mut">The ${esc(V.floor.toLowerCase())} floor in 9 zones, each named by its direction from the centre of the house. North is at the top. Stand near the centre and point the phone at a room, or tap its square.</span>
    <div class="cats">${FLOORS.map(f => `<button aria-pressed="${V.floor === f}" data-a="floor" data-f="${f}">${f}</button>`).join('')}</div>${comp}${planCtl}${gridHtml}
@@ -400,7 +436,9 @@ const RULES = {Kitchen:{crit:'Kitchen in the southeast', m:{SE:5,NW:4,S:4,E:4,N:
   Boiler:{crit:'Boiler or heat pump', m:{SE:5,S:4,E:4,N:1,W:1,NW:1,SW:1,NE:0,C:0}},
   Living:{crit:'Living room in', m:{NW:5,N:4,E:4,W:4,NE:4,SE:4,S:1,SW:1}},
   'Main door':{crit:'Main door in', m:{N:5,NE:5,E:5,W:4,NW:2,S:0,SW:0}, must:['Main door not in', z => ['S','SW'].includes(z) ? 'No' : 'Yes']},
-  'Master bedroom':{must:['Master bedroom possible', z => z === 'SW' ? 'Yes' : z === 'W' ? 'Maybe' : 'No']}};
+  'Master bedroom':{must:['Master bedroom possible', z => z === 'SW' ? 'Yes' : z === 'W' ? 'Maybe' : 'No']},
+  Bedroom:{crit:"Children's rooms", m:{NW:5,W:5,N:5,S:4,E:4,SW:4,NE:1,SE:1}},
+  Study:{crit:'Study or office', m:{N:5,NE:5,W:5}}};
 function suggest(h, z, rs) {
   const out = [], find = p => [...h.must, ...h.crit].find(x => x.name.startsWith(p));
   const add = (p, v, why) => { const it = find(p); if (!it) return; const cur = value(h.name, it.name, 'val'); if (cur !== '' && String(cur) === String(v)) return; if (out.some(o => o.item === it.name)) return;
@@ -466,9 +504,12 @@ app.addEventListener('click', e => {
   else if (a === 'open') { V.screen = 'house'; V.house = b.dataset.h; V.tab = 'overview'; scrollTo(0, 0); }
   else if (a === 'tab') { V.tab = b.dataset.t; if (V.tab === 'rooms') startCompass(); }
   else if (a === 'cat') V.cat = b.dataset.c;
+  else if (a === 'info' || a === 'note') { const set = a === 'info' ? V.info : V.note, k = b.dataset.k; set.has(k) ? set.delete(k) : set.add(k);
+    if (a === 'note') { render(); const el = app.querySelector(`[data-n="${CSS.escape(k.slice(k.indexOf('|') + 1))}"]`); if (el) el.focus(); return; } }
   else if (a === 'floor') V.floor = b.dataset.f;
   else if (a === 'set') { const v = b.dataset.v, fn = b.dataset.fn; let val = fn === 'Score' ? (v === '' ? '' : +v) : v;
     if (fn === 'Answer' && value(h.name, b.dataset.i, 'val') === v) val = ''; edit(h.name, b.dataset.i, 'val', val, fn); return; }
+  else if (a === 'zonept') { V.zone = zoneOf(smooth != null ? smooth : heading); V.picked = null; V.sheet = 'zone'; }
   else if (a === 'zone') { V.zone = b.dataset.z; V.picked = null; V.sheet = 'zone'; }
   else if (a === 'pick') { const r = b.dataset.r; V.picked = V.picked.includes(r) ? V.picked.filter(x => x !== r) : [...V.picked, r]; }
   else if (a === 'savezone') { const rs = ROOMS.filter(r => V.picked.includes(r)); edit(h.name, '', 'rooms', rs.join(', '), 'Rooms', {floor:V.floor, zone:V.zone});
@@ -501,6 +542,7 @@ app.addEventListener('change', async e => {
     try { await idb.set(key, {blob:f}); } catch (err) { status = {k:'bad', t:'Could not keep the plan', err:String(err)}; }
     if (!S.planQueue.includes(key)) S.planQueue.push(key); save(); delete planURL[key]; render(); soon();
   }
+  else if (t.dataset.f === 'todo') { V.todo = t.checked; render(); }
   else if (t.dataset.f === 'device') { S.device = t.value.trim() || S.device; save(); }
 });
 
