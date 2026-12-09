@@ -54,7 +54,7 @@ function whoName(w) {
 }
 
 /* ---------- parse a house tab (raw values + formatted values) ---------- */
-function parseHouse(name, rows, frows) {
+function parseHouse(name, rows, frows, people = []) {
   const h = {name, meta:{}, must:[], crit:[]}; let mode = null;
   const F = (r, c) => String(((frows[r] || [])[c]) ?? '');
   for (const r of Object.keys(rows).map(Number).sort((a, b) => a - b)) {
@@ -70,7 +70,7 @@ function parseHouse(name, rows, frows) {
     if (a === 'Must-have') { mode = 'm'; continue; }
     if (a === 'Criterion') { mode = 'c'; continue; }
     if (mode === 'm') { if (String(nv(row[1])).startsWith('Must')) h.must.push({row:r, name:a, how:nv(row[3]), cat:nv(row[4]), val:nv(row[2]), notes:nv(row[5])}); else mode = null; }
-    else if (mode === 'c') { const w = nv(row[1]); if (a && w !== '' && !isNaN(+w)) h.crit.push({row:r, name:a, w:+w, how:nv(row[3]), cat:nv(row[4]), val:nv(row[2]), notes:nv(row[5])}); else mode = null; }
+    else if (mode === 'c') { const w = nv(row[1]); if (a && w !== '' && !isNaN(+w)) { const ps = {}; people.forEach(p => ps[p.col] = nv(row[p.col.charCodeAt(0) - 65])); h.crit.push({row:r, name:a, w:+w, how:nv(row[3]), cat:nv(row[4]), val:nv(row[2]), notes:nv(row[5]), ps}); } else mode = null; }
   }
   return h;
 }
@@ -127,20 +127,33 @@ async function fetchAll() {
   let names = meta.sheets.map(s => s.properties.title);
   await ensureTabs(names);
   const hn = names.filter(n => /^House \d+/.test(n));
-  const ranges = [...hn.map(n => qn(n) + '!A1:I120'), qn('Sync log') + '!A1:I3000', qn('App rooms') + '!A1:F2000'];
+  const ranges = [...hn.map(n => qn(n) + '!A1:I120'), qn('Sync log') + '!A1:I3000', qn('App rooms') + '!A1:F2000', qn('Weights') + '!A1:C120'];
   const qs = ranges.map(r => 'ranges=' + encodeURIComponent(r)).join('&');
   const [raw, fmt] = await Promise.all([
     api(SAPI() + '/values:batchGet?' + qs + '&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING'),
     api(SAPI() + '/values:batchGet?' + qs + '&valueRenderOption=FORMATTED_VALUE')]);
   const rowsOf = vr => { const o = {}; (vr.values || []).forEach((row, i) => o[i + 1] = row); return o; };
+  const wr = rowsOf(raw.valueRanges[hn.length + 2]), people = [];
+  let inP = false;
+  for (const r of Object.keys(wr).map(Number).sort((a, b) => a - b)) { const v = wr[r] || [];
+    if (String(v[0]) === 'Name' && String(v[1] || '').startsWith('Google email')) { inP = true; continue; }
+    if (inP) { if (!v[0]) break; const col = String(v[2] || '').trim().toUpperCase(); if (/^[D-Z]$/.test(col)) people.push({row:r, name:String(v[0]), email:String(v[1] || '').trim(), col}); } }
   const houses = {};
-  hn.forEach((n, i) => houses[n] = parseHouse(n, rowsOf(raw.valueRanges[i]), rowsOf(fmt.valueRanges[i])));
+  hn.forEach((n, i) => houses[n] = parseHouse(n, rowsOf(raw.valueRanges[i]), rowsOf(fmt.valueRanges[i]), people));
   const lg = rowsOf(fmt.valueRanges[hn.length]), rm = rowsOf(raw.valueRanges[hn.length + 1]);
   const log = Object.entries(lg).filter(([r]) => +r > 1).map(([r, v]) => ({row:+r, at:v[0], who:v[1], house:v[2] || '', item:v[3] || '', field:v[4] || '', before:v[5] ?? '', after:v[6] ?? '', st:v[7] || '', dev:v[8] || ''})).filter(x => x.house);
   const rooms = Object.entries(rm).filter(([r]) => +r > 1).map(([r, v]) => ({row:+r, house:nv(v[0]), floor:nv(v[1]), zone:nv(v[2]), rooms:nv(v[3]), at:v[4], who:v[5]})).filter(x => x.house);
-  return {title:meta.properties.title, houses, log, rooms};
+  return {title:meta.properties.title, houses, log, rooms, people};
 }
-function adopt(f) { S.cache = {title:f.title, houses:f.houses, rooms:f.rooms, log:f.log.slice(-500), at:Date.now()}; save(); }
+function adopt(f) { S.cache = {title:f.title, houses:f.houses, rooms:f.rooms, people:f.people || [], log:f.log.slice(-500), at:Date.now()}; save(); }
+const people = () => S.cache.people || [];
+const meP = (ps = people()) => S.me && S.me.email ? ps.find(p => p.email && p.email.toLowerCase() === S.me.email.toLowerCase()) : null;
+const myCol = () => { const p = meP(); return p ? p.col : null; };
+const myScore = (h, n) => { const c = myCol(); return c ? value(h, n, 'pscore', {col:c}) : ''; };
+function scoresOf(h, c) { return people().map(p => ({p, v:value(h, c.name, 'pscore', {col:p.col})})); }
+function avgOf(h, c) { if (!people().length) { const v = value(h, c.name, 'val'); return v === '' ? null : +v; }
+  const xs = scoresOf(h, c).map(x => x.v).filter(v => v !== '' && !isNaN(+v)).map(Number); return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null; }
+function gapOf(h, c) { const xs = scoresOf(h, c).map(x => x.v).filter(v => v !== '' && !isNaN(+v)).map(Number); return xs.length > 1 ? Math.max(...xs) - Math.min(...xs) : null; }
 
 /* lock so two phones never write at the same moment */
 const LOCK = () => qn('Sync log') + '!K1';
@@ -160,9 +173,10 @@ function cacheVal(o, c = S.cache) {
   const h = c.houses[o.house]; if (!h) return {ok:false};
   if (o.field === 'address' || o.field === 'price') { const m = h.meta[o.field]; return m ? {ok:true, v:m.v, row:m.row} : {ok:false}; }
   const it = [...h.must, ...h.crit].find(x => x.name === o.item); if (!it) return {ok:false};
+  if (o.field === 'pscore') return it.ps && o.col in it.ps ? {ok:true, v:it.ps[o.col], row:it.row} : {ok:false};
   return {ok:true, v:o.field === 'notes' ? it.notes : it.val, row:it.row};
 }
-const pendingFor = (house, item, field, x = {}) => S.outbox.find(o => o.house === house && o.item === item && o.field === field && (field !== 'rooms' || (o.floor === x.floor && o.zone === x.zone)));
+const pendingFor = (house, item, field, x = {}) => S.outbox.find(o => o.house === house && o.item === item && o.field === field && (field !== 'rooms' || (o.floor === x.floor && o.zone === x.zone)) && (field !== 'pscore' || o.col === x.col));
 function value(house, item, field, x) { const p = pendingFor(house, item, field, x); if (p) return p.after; return cacheVal({house, item, field, ...x}).v ?? ''; }
 function edit(house, item, field, after, fname, x = {}) {
   let o = pendingFor(house, item, field, x);
@@ -215,7 +229,11 @@ async function sync() {
       locked = await lock();
       if (!locked) { status = {k:'wait', t:'Other phone syncing…'}; setTimeout(sync, 6000); return; }
     }
-    const f = await fetchAll(); adopt(f);
+    let f = await fetchAll(); adopt(f);
+    if (S.me && S.me.email && !meP(f.people)) {
+      const free = f.people.filter(p => !p.email), pick = free.length === 1 ? free[0] : free.find(p => p.name === S.claim);
+      if (pick) { await writeCells([{range:qn('Weights') + '!B' + pick.row, values:[[S.me.email]]}]); S.claim = null; f = await fetchAll(); adopt(f); }
+    }
     const pend = S.outbox.filter(o => o.status === 'pending');
     const cells = [], roomsNew = [], logs = [], done = [];
     for (const o of pend) {
@@ -228,7 +246,7 @@ async function sync() {
           if (cur.row) cells.push({range:qn('App rooms') + `!D${cur.row}:F${cur.row}`, values:[[cellOut(o.after), stamp(o.at), whoText(o.who)]]});
           else roomsNew.push([o.house, o.floor, o.zone, cellOut(o.after), stamp(o.at), whoText(o.who)]);
         } else {
-          const col = o.field === 'notes' ? 'F' : 'C';
+          const col = o.field === 'notes' ? 'F' : o.field === 'pscore' ? o.col : 'C';
           cells.push({range:qn(o.house) + '!' + col + cur.row, values:[[cellOut(o.after)]]});
         }
         logs.push(logRow({...o, before:cur.v}, o.force ? 'Conflict: kept mine' : 'Written')); done.push(o); continue;
@@ -259,14 +277,14 @@ setInterval(() => { if (!syncing && haveTok() && (S.outbox.some(o => o.status ==
 /* ---------- scoring like the Sheet ---------- */
 function calc(h) {
   let sw = 0, s5 = 0; const cats = {};
-  for (const c of h.crit) { const v = value(h.name, c.name, 'val'); const k = cats[c.cat] || (cats[c.cat] = {g:0, m:0});
-    if (v !== '' && !isNaN(+v)) { sw += c.w * +v; s5 += c.w * 5; k.g += c.w * +v; k.m += c.w * 5; } }
+  for (const c of h.crit) { const v = avgOf(h.name, c); const k = cats[c.cat] || (cats[c.cat] = {g:0, m:0});
+    if (v != null) { sw += c.w * v; s5 += c.w * 5; k.g += c.w * v; k.m += c.w * 5; } }
   const ans = h.must.map(m => value(h.name, m.name, 'val'));
   const no = ans.filter(a => a === 'No').length, may = ans.filter(a => a === 'Maybe').length, filled = ans.filter(a => a !== '').length;
   const raw = s5 ? sw / s5 : null, adj = raw == null ? null : Math.max(0, raw - .15 * no - .075 * may);
   let verdict = raw == null ? 'Not scored' : no ? 'Reject: fails a must-have' : filled < h.must.length ? 'Check must-haves' : adj >= .8 ? 'Strong candidate' : adj >= .65 ? 'Consider' : 'Weak';
   if (!no && raw != null && filled === h.must.length && may) verdict += ' (with compromise)';
-  return {raw, adj, verdict, yes:ans.filter(a => a === 'Yes').length, cats, scored:h.crit.filter(c => value(h.name, c.name, 'val') !== '').length};
+  return {raw, adj, verdict, yes:ans.filter(a => a === 'Yes').length, cats, scored:h.crit.filter(c => avgOf(h.name, c) != null).length, gaps:h.crit.filter(c => (gapOf(h.name, c) || 0) >= 2)};
 }
 const vcls = v => /^Reject/.test(v) ? 't-no' : /^Strong/.test(v) ? 't-yes' : /^Consider|^Weak/.test(v) ? 't-may' : 't-none';
 const vcol = v => /^Reject/.test(v) ? '#B3261E' : /^Strong/.test(v) ? '#2E7D4F' : /^Consider|^Weak/.test(v) ? '#E0A030' : '#8A9794';
@@ -323,6 +341,7 @@ function overview(h, k) {
   <div class="card"><b class="sm mut">MONEY ${pricePend ? '· recalculates after sync' : ''}</b><div class="money">
    <div><span class="sm mut">All-in cost</span><b>${esc(h.meta.allin || '–')}</b></div><div><span class="sm mut">Monthly (20 yr)</span><b>${esc(h.meta.monthly || '–')}</b></div>
    <div><span class="sm mut">⅓ of income</span><b>${esc(h.meta.third || '–')}</b></div><div><span class="sm mut">Payment fits?</span><b>${esc(h.meta.fits || '–')}</b></div></div></div>
+  ${k.gaps.length ? `<div class="card gapcard"><b class="sm">WHERE YOU DIFFER (2+ POINTS)</b>${k.gaps.map(c => `<div class="row sm"><span>${esc(c.name)}</span><span class="nowrap">${scoresOf(h.name, c).map(x => esc(x.p.name) + ' ' + esc(x.v === '' ? '–' : x.v)).join(' · ')}</span></div>`).join('')}</div>` : ''}
   ${cats ? `<div class="card bars"><b class="sm mut">SCORE BY CATEGORY</b>${cats}</div>` : ''}`;
 }
 function must(h) {
@@ -337,27 +356,31 @@ const VGROUPS = [
   {key:'in', title:'Inside, while walking round', hint:'Score these room by room.', pre:null}];
 const vgroup = name => (VGROUPS.find(g => g.pre && g.pre.some(p => name.startsWith(p))) || VGROUPS[2]).key;
 function critRow(h, c) {
-  const v = value(h.name, c.name, 'val'), n = value(h.name, c.name, 'notes'), k = h.name + '|' + c.name;
-  const pads = [0,1,2,3,4,5].map(x => `<button aria-pressed="${v !== '' && +v === x}" data-a="set" data-i="${esc(c.name)}" data-v="${x}" data-fn="Score" aria-label="${esc(c.name)}: ${x}">${x}</button>`).join('');
-  const info = V.info.has(k), note = V.note.has(k) || n !== '';
-  return `<div class="crow${v === '' ? '' : ' done'}"><div class="ctop"><span class="cname">${esc(c.name)}</span><span class="cw">×${c.w}</span>
+  const col = myCol(), v = col ? myScore(h.name, c.name) : value(h.name, c.name, 'val'), n = value(h.name, c.name, 'notes'), k = h.name + '|' + c.name;
+  const fn = col ? 'Score (' + meP().name + ')' : 'Score';
+  const pads = [0,1,2,3,4,5].map(x => `<button aria-pressed="${v !== '' && +v === x}" data-a="set" data-i="${esc(c.name)}" data-v="${x}" data-fn="Score" ${people().length && !col ? 'disabled' : ''} aria-label="${esc(c.name)}: ${x}">${x}</button>`).join('');
+  const info = V.info.has(k), note = V.note.has(k) || n !== '', gap = gapOf(h.name, c), avg = avgOf(h.name, c);
+  const others = people().filter(p => p.col !== col).map(p => { const ov = value(h.name, c.name, 'pscore', {col:p.col}); return `${esc(p.name)} ${ov === '' ? '–' : esc(ov)}`; }).join(' · ');
+  return `<div class="crow${v === '' ? '' : ' done'}${gap != null && gap >= 2 ? ' gap' : ''}"><div class="ctop"><span class="cname">${esc(c.name)}</span><span class="cw">×${c.w}</span>
     <button class="ibtn" data-a="info" data-k="${esc(k)}" aria-expanded="${info}" aria-label="How to score ${esc(c.name)}">ⓘ</button>
     ${note ? '' : `<button class="ibtn" data-a="note" data-k="${esc(k)}" aria-label="Add a note to ${esc(c.name)}">＋ note</button>`}</div>
     ${info ? `<div class="sm mut">${esc(c.how)}</div>` : ''}
     <div class="pads">${pads}</div>
-    ${v !== '' ? `<button class="clr" data-a="set" data-i="${esc(c.name)}" data-v="" data-fn="Score">Clear</button>` : ''}
-    ${note ? `<textarea data-n="${esc(c.name)}" aria-label="Notes for ${esc(c.name)}" placeholder="Note">${esc(n)}</textarea>` : ''}
-    ${whoLine(h.name, c.name, 'val', {fname:'Score'})}</div>`;
+    ${people().length ? `<div class="who">${col ? 'You' : 'Not linked'}${others ? ' · ' + others : ''}${avg != null ? ' · average ' + (Math.round(avg * 10) / 10) : ''}${gap != null && gap >= 2 ? ' · <b class="gapt">2+ apart</b>' : ''}</div>` : ''}
+    ${v !== '' ? `<button class="clr" data-a="set" data-i="${esc(c.name)}" data-v="" data-fn="Score">Clear my score</button>` : ''}
+    ${note ? `<textarea data-n="${esc(c.name)}" aria-label="Notes for ${esc(c.name)}" placeholder="Note (shared)">${esc(n)}</textarea>` : ''}
+    ${whoLine(h.name, c.name, col ? 'pscore' : 'val', col ? {col, fname:fn} : {fname:'Score'})}</div>`;
 }
 function crit(h) {
   const cs = [...new Set(h.crit.map(c => c.cat))]; if (!cs.includes(V.cat)) V.cat = cs[0];
-  const done = c => value(h.name, c.name, 'val') !== '';
+  const done = c => (myCol() ? myScore(h.name, c.name) : value(h.name, c.name, 'val')) !== '';
   const chips = `<div class="cats">${cs.map(c => { const all = h.crit.filter(x => x.cat === c); return `<button aria-pressed="${V.cat === c}" data-a="cat" data-c="${esc(c)}">${esc(c)} ${all.filter(done).length}/${all.length}</button>`; }).join('')}</div>
    <div class="row"><label class="todo"><input type="checkbox" data-f="todo" ${V.todo ? 'checked' : ''}> To do only</label><button class="btn pri" data-a="quick">Quick score</button></div>`;
   const list = h.crit.filter(c => c.cat === V.cat && (!V.todo || !done(c)));
-  if (!list.length) return chips + `<div class="card mut">${V.todo ? 'All scored here. Untick “To do only” to review them.' : 'Nothing in this category.'}</div>`;
-  if (V.cat !== 'Vastu') return chips + `<div class="card clist">${list.map(c => critRow(h, c)).join('')}</div>`;
-  return chips + VGROUPS.map(g => { const items = list.filter(c => vgroup(c.name) === g.key); if (!items.length) return '';
+  const warn = people().length && !myCol() ? `<div class="banner">Your Google account (${esc(S.me ? S.me.email : 'not signed in')}) isn't in the People list on the Weights tab, so you can't score. Open Sync to pick who you are.</div>` : '';
+  if (!list.length) return warn + chips + `<div class="card mut">${V.todo ? 'All scored here. Untick “To do only” to review them.' : 'Nothing in this category.'}</div>`;
+  if (V.cat !== 'Vastu') return warn + chips + `<div class="card clist">${list.map(c => critRow(h, c)).join('')}</div>`;
+  return warn + chips + VGROUPS.map(g => { const items = list.filter(c => vgroup(c.name) === g.key); if (!items.length) return '';
     const all = h.crit.filter(c => c.cat === 'Vastu' && vgroup(c.name) === g.key);
     return `<div class="card clist"><div class="row"><b>${esc(g.title)}</b><span class="sm mut">${all.filter(done).length}/${all.length}</span></div><span class="sm mut">${esc(g.hint)}</span>
       ${g.key === 'grid' ? '<button class="btn" data-a="tab" data-t="rooms" style="align-self:flex-start">Open the room grid</button>' : ''}
@@ -441,7 +464,7 @@ const RULES = {Kitchen:{crit:'Kitchen in the southeast', m:{SE:5,NW:4,S:4,E:4,N:
   Study:{crit:'Study or office', m:{N:5,NE:5,W:5}}};
 function suggest(h, z, rs) {
   const out = [], find = p => [...h.must, ...h.crit].find(x => x.name.startsWith(p));
-  const add = (p, v, why) => { const it = find(p); if (!it) return; const cur = value(h.name, it.name, 'val'); if (cur !== '' && String(cur) === String(v)) return; if (out.some(o => o.item === it.name)) return;
+  const add = (p, v, why) => { const it = find(p); if (!it) return; const cur = h.must.includes(it) ? value(h.name, it.name, 'val') : (myCol() ? myScore(h.name, it.name) : value(h.name, it.name, 'val')); if (cur !== '' && String(cur) === String(v)) return; if (out.some(o => o.item === it.name)) return;
     out.push({item:it.name, v, cur, why, fn:h.must.includes(it) ? 'Answer' : 'Score'}); };
   for (const r of rs) { const R = RULES[r]; if (!R) continue; if (R.crit && R.m[z] != null) add(R.crit, R.m[z], `${r} in ${ZNAME[z]}`); if (R.must) add(R.must[0], R.must[1](z), `${r} in ${ZNAME[z]}`); }
   if (z === 'NE' && rs.some(r => BADNE.includes(r))) add('Shrine possible', 'No', `${rs.filter(r => BADNE.includes(r)).join(', ')} in the Northeast`);
@@ -449,6 +472,11 @@ function suggest(h, z, rs) {
   return out;
 }
 
+function setMyScore(h, name, v) {
+  const col = myCol();
+  if (col) edit(h.name, name, 'pscore', v, 'Score (' + meP().name + ')', {col});
+  else if (!people().length) edit(h.name, name, 'val', v, 'Score');
+}
 /* ---------- quick score: one criterion per screen ---------- */
 function quickQueue(h, cat) {
   let list = h.crit.filter(c => c.cat === cat);
@@ -456,29 +484,30 @@ function quickQueue(h, cat) {
   return list.map(c => c.name);
 }
 function openQuick(h) {
-  const q = quickQueue(h, V.cat), todo = q.filter(n => value(h.name, n, 'val') === '');
+  const q = quickQueue(h, V.cat), todo = q.filter(n => (myCol() ? myScore(h.name, n) : value(h.name, n, 'val')) === '');
   V.quick = {cat:V.cat, q:todo.length ? todo : q, i:0, done:0}; V.sheet = 'quick';
 }
 function quickSheet() {
   const h = S.cache.houses[V.house], Q = V.quick; if (!h || !Q) { V.sheet = null; return ''; }
   const cats = [...new Set(h.crit.map(c => c.cat))], nextCat = cats[cats.indexOf(Q.cat) + 1];
   if (Q.i >= Q.q.length) {
-    const left = quickQueue(h, Q.cat).filter(n => value(h.name, n, 'val') === '').length;
+    const left = quickQueue(h, Q.cat).filter(n => (myCol() ? myScore(h.name, n) : value(h.name, n, 'val')) === '').length;
     return `<h2>${esc(Q.cat)} done</h2><span>${Q.done} scored in this round.${left ? ` ${left} still open (skipped).` : ' Everything here is scored.'}</span>
       <div class="two">${left ? '<button class="btn" data-a="qagain">Go through skipped</button>' : '<button class="btn" data-a="close">Close</button>'}
       ${nextCat ? `<button class="btn pri" data-a="qnext" data-c="${esc(nextCat)}">Next: ${esc(nextCat)}</button>` : '<button class="btn pri" data-a="close">Finish</button>'}</div>`;
   }
   const c = h.crit.find(x => x.name === Q.q[Q.i]); if (!c) { Q.i++; return quickSheet(); }
-  const v = value(h.name, c.name, 'val'), n = value(h.name, c.name, 'notes');
+  const v = myCol() ? myScore(h.name, c.name) : value(h.name, c.name, 'val'), n = value(h.name, c.name, 'notes');
+  const others = people().filter(p => p.col !== myCol()).map(p => { const ov = value(h.name, c.name, 'pscore', {col:p.col}); return esc(p.name) + ' ' + (ov === '' ? '–' : esc(ov)); }).join(' · ');
   const grp = Q.cat === 'Vastu' ? VGROUPS.find(g => g.key === vgroup(c.name)) : null;
   const pads = [0,1,2,3,4,5].map(x => `<button aria-pressed="${v !== '' && +v === x}" data-a="qset" data-v="${x}">${x}</button>`).join('');
   return `<div class="row"><span class="sm mut">${esc(Q.cat)}${grp ? ' · ' + esc(grp.title) : ''}</span><span class="sm mut">${Q.i + 1} of ${Q.q.length}</span></div>
     <div class="qbar"><div style="width:${Math.round(Q.i / Q.q.length * 100)}%"></div></div>
     <h2>${esc(c.name)}</h2><div class="row" style="justify-content:flex-start"><span class="tag t-none">weight ×${c.w}</span>${grp && grp.key === 'grid' ? '<span class="sm mut">Tip: tagging rooms fills this in</span>' : ''}</div>
     <div class="qhow">${esc(c.how)}</div>
-    <div class="pads qpads">${pads}</div>
+    <div class="pads qpads">${pads}</div>${others ? `<div class="who">${others}</div>` : ''}
     <textarea data-n="${esc(c.name)}" aria-label="Note for ${esc(c.name)}" placeholder="Note (optional)">${esc(n)}</textarea>
-    ${whoLine(h.name, c.name, 'val', {fname:'Score'})}
+    ${myCol() ? whoLine(h.name, c.name, 'pscore', {col:myCol(), fname:'Score (' + meP().name + ')'}) : whoLine(h.name, c.name, 'val', {fname:'Score'})}
     <div class="qnav"><button class="btn" data-a="qback" ${Q.i ? '' : 'disabled'}>‹ Back</button><button class="btn" data-a="qskip">Skip</button><button class="btn" data-a="close">Stop</button></div>`;
 }
 
@@ -511,6 +540,7 @@ function syncSheet() {
   return `<h2>Sync</h2><div class="sm">${esc(status.t)}${S.cache.at ? ' · Sheet read ' + esc(when(S.cache.at)) : ''}</div>${status.err ? `<div class="sm" style="color:var(--bad)">${esc(status.err)}</div>` : ''}
   <div class="sm">${S.me ? `Signed in as <b>${esc(S.me.name)}</b> (${esc(S.me.email)}). Every edit is stamped with your name, the time and this phone.` : 'Not signed in yet.'}</div>
   ${S.cache.title ? `<div class="sm mut">Sheet: ${esc(S.cache.title)}</div>` : ''}
+  ${people().length ? (meP() ? `<div class="sm">You score in the <b>${esc(meP().name)}</b> column.</div>` : `<div class="cf"><b>Which person are you?</b><span class="sm mut">Your Google email isn't in the People list on the Weights tab yet.</span><div class="two">${people().filter(p => !p.email).map(p => `<button class="btn" data-a="claim" data-n="${esc(p.name)}">I'm ${esc(p.name)}</button>`).join('') || '<span class="sm">No free slot: add your email to the People list in the Sheet.</span>'}</div></div>`) : ''}
   <label class="sm" for="dev"><b>This phone</b></label><input id="dev" type="text" data-f="device" value="${esc(S.device)}">
   <div class="two"><button class="btn pri" data-a="syncnow">Sync now</button><button class="btn" data-a="settings">Settings</button></div>
   <b class="sm mut">WAITING ON THIS PHONE (${ob.length})</b>${ob.length ? `<table class="log">${ob.map(o => `<tr><td>${esc(o.house)}</td><td>${esc(itemLabel(o))}</td><td>${esc(o.after)}</td><td>${o.status === 'conflict' ? 'conflict' : 'pending'}</td></tr>`).join('')}</table>` : '<span class="sm mut">Nothing waiting.</span>'}
@@ -540,27 +570,29 @@ app.addEventListener('click', e => {
   else if (a === 'info' || a === 'note') { const set = a === 'info' ? V.info : V.note, k = b.dataset.k; set.has(k) ? set.delete(k) : set.add(k);
     if (a === 'note') { render(); const el = app.querySelector(`[data-n="${CSS.escape(k.slice(k.indexOf('|') + 1))}"]`); if (el) el.focus(); return; } }
   else if (a === 'floor') V.floor = b.dataset.f;
-  else if (a === 'set') { const v = b.dataset.v, fn = b.dataset.fn; let val = fn === 'Score' ? (v === '' ? '' : +v) : v;
-    if (fn === 'Answer' && value(h.name, b.dataset.i, 'val') === v) val = ''; edit(h.name, b.dataset.i, 'val', val, fn); return; }
+  else if (a === 'set') { const v = b.dataset.v, fn = b.dataset.fn;
+    if (fn === 'Score') { setMyScore(h, b.dataset.i, v === '' ? '' : +v); return; }
+    edit(h.name, b.dataset.i, 'val', value(h.name, b.dataset.i, 'val') === v ? '' : v, fn); return; }
   else if (a === 'zonept') { V.zone = zoneOf(smooth != null ? smooth : heading); V.picked = null; V.sheet = 'zone'; }
   else if (a === 'zone') { V.zone = b.dataset.z; V.picked = null; V.sheet = 'zone'; }
   else if (a === 'pick') { const r = b.dataset.r; V.picked = V.picked.includes(r) ? V.picked.filter(x => x !== r) : [...V.picked, r]; }
   else if (a === 'savezone') { const rs = ROOMS.filter(r => V.picked.includes(r)); edit(h.name, '', 'rooms', rs.join(', '), 'Rooms', {floor:V.floor, zone:V.zone});
     const s = suggest(h, V.zone, rs); V.sugg = s; V.sheet = s.length ? 'sugg' : null; }
-  else if (a === 'applysugg') { [...app.querySelectorAll('[data-si]')].forEach(x => { if (x.checked) { const s = V.sugg[+x.dataset.si]; edit(h.name, s.item, 'val', s.v, s.fn); } }); V.sheet = null; }
+  else if (a === 'applysugg') { [...app.querySelectorAll('[data-si]')].forEach(x => { if (x.checked) { const s = V.sugg[+x.dataset.si]; if (s.fn === 'Score') setMyScore(h, s.item, s.v); else edit(h.name, s.item, 'val', s.v, s.fn); } }); V.sheet = null; }
   else if (a === 'rot') { const cur = +value(h.name, '', 'rooms', {floor:V.floor, zone:'PLANROT'}) || 0; edit(h.name, '', 'rooms', String(((cur + +b.dataset.d) % 360 + 360) % 360), 'Plan rotation', {floor:V.floor, zone:'PLANROT'}); return; }
   else if (a === 'rmplan') { const key = h.name + '|' + V.floor; S.planQueue = S.planQueue.filter(k => k !== key); idb.del(key).catch(() => {}); delete planURL[key]; edit(h.name, '', 'rooms', '', 'Plan', {floor:V.floor, zone:'PLAN'}); return; }
   else if (a === 'compass') { compassOn = false; startCompass(); return; }
   else if (a === 'quick') openQuick(h);
-  else if (a === 'qset') { const Q = V.quick, name = Q.q[Q.i]; const was = value(h.name, name, 'val'); edit(h.name, name, 'val', +b.dataset.v, 'Score'); if (was === '') Q.done++; Q.i++; render(); return; }
+  else if (a === 'qset') { const Q = V.quick, name = Q.q[Q.i]; const was = myCol() ? myScore(h.name, name) : value(h.name, name, 'val'); setMyScore(h, name, +b.dataset.v); if (was === '') Q.done++; Q.i++; render(); return; }
   else if (a === 'qskip') V.quick.i++;
   else if (a === 'qback') V.quick.i = Math.max(0, V.quick.i - 1);
-  else if (a === 'qagain') { const todo = quickQueue(h, V.quick.cat).filter(n => value(h.name, n, 'val') === ''); V.quick = {cat:V.quick.cat, q:todo, i:0, done:0}; }
+  else if (a === 'qagain') { const todo = quickQueue(h, V.quick.cat).filter(n => (myCol() ? myScore(h.name, n) : value(h.name, n, 'val')) === ''); V.quick = {cat:V.quick.cat, q:todo, i:0, done:0}; }
   else if (a === 'qnext') { V.cat = b.dataset.c; openQuick(h); }
   else if (a === 'conflicts') V.sheet = 'conflicts';
   else if (a === 'syncsheet') V.sheet = 'sync';
   else if (a === 'syncnow') { if (!haveTok()) signIn(); else sync(); return; }
   else if (a === 'signin') { signIn(); return; }
+  else if (a === 'claim') { S.claim = b.dataset.n; save(); sync(); return; }
   else if (a === 'settings') { V.sheet = null; V.screen = 'setup'; }
   else if (a === 'savecfg') { const cid = (app.querySelector('[data-f="cfg-client"]') || {}).value || '', sl = (app.querySelector('[data-f="cfg-sheet"]') || {}).value || '';
     const m = sl.match(/\/d\/([\w-]{20,})/) || sl.match(/^([\w-]{20,})$/);
