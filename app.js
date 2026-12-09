@@ -353,7 +353,7 @@ function crit(h) {
   const cs = [...new Set(h.crit.map(c => c.cat))]; if (!cs.includes(V.cat)) V.cat = cs[0];
   const done = c => value(h.name, c.name, 'val') !== '';
   const chips = `<div class="cats">${cs.map(c => { const all = h.crit.filter(x => x.cat === c); return `<button aria-pressed="${V.cat === c}" data-a="cat" data-c="${esc(c)}">${esc(c)} ${all.filter(done).length}/${all.length}</button>`; }).join('')}</div>
-   <label class="todo"><input type="checkbox" data-f="todo" ${V.todo ? 'checked' : ''}> To do only</label>`;
+   <div class="row"><label class="todo"><input type="checkbox" data-f="todo" ${V.todo ? 'checked' : ''}> To do only</label><button class="btn pri" data-a="quick">Quick score</button></div>`;
   const list = h.crit.filter(c => c.cat === V.cat && (!V.todo || !done(c)));
   if (!list.length) return chips + `<div class="card mut">${V.todo ? 'All scored here. Untick “To do only” to review them.' : 'Nothing in this category.'}</div>`;
   if (V.cat !== 'Vastu') return chips + `<div class="card clist">${list.map(c => critRow(h, c)).join('')}</div>`;
@@ -449,6 +449,39 @@ function suggest(h, z, rs) {
   return out;
 }
 
+/* ---------- quick score: one criterion per screen ---------- */
+function quickQueue(h, cat) {
+  let list = h.crit.filter(c => c.cat === cat);
+  if (cat === 'Vastu') list = VGROUPS.flatMap(g => list.filter(c => vgroup(c.name) === g.key));
+  return list.map(c => c.name);
+}
+function openQuick(h) {
+  const q = quickQueue(h, V.cat), todo = q.filter(n => value(h.name, n, 'val') === '');
+  V.quick = {cat:V.cat, q:todo.length ? todo : q, i:0, done:0}; V.sheet = 'quick';
+}
+function quickSheet() {
+  const h = S.cache.houses[V.house], Q = V.quick; if (!h || !Q) { V.sheet = null; return ''; }
+  const cats = [...new Set(h.crit.map(c => c.cat))], nextCat = cats[cats.indexOf(Q.cat) + 1];
+  if (Q.i >= Q.q.length) {
+    const left = quickQueue(h, Q.cat).filter(n => value(h.name, n, 'val') === '').length;
+    return `<h2>${esc(Q.cat)} done</h2><span>${Q.done} scored in this round.${left ? ` ${left} still open (skipped).` : ' Everything here is scored.'}</span>
+      <div class="two">${left ? '<button class="btn" data-a="qagain">Go through skipped</button>' : '<button class="btn" data-a="close">Close</button>'}
+      ${nextCat ? `<button class="btn pri" data-a="qnext" data-c="${esc(nextCat)}">Next: ${esc(nextCat)}</button>` : '<button class="btn pri" data-a="close">Finish</button>'}</div>`;
+  }
+  const c = h.crit.find(x => x.name === Q.q[Q.i]); if (!c) { Q.i++; return quickSheet(); }
+  const v = value(h.name, c.name, 'val'), n = value(h.name, c.name, 'notes');
+  const grp = Q.cat === 'Vastu' ? VGROUPS.find(g => g.key === vgroup(c.name)) : null;
+  const pads = [0,1,2,3,4,5].map(x => `<button aria-pressed="${v !== '' && +v === x}" data-a="qset" data-v="${x}">${x}</button>`).join('');
+  return `<div class="row"><span class="sm mut">${esc(Q.cat)}${grp ? ' · ' + esc(grp.title) : ''}</span><span class="sm mut">${Q.i + 1} of ${Q.q.length}</span></div>
+    <div class="qbar"><div style="width:${Math.round(Q.i / Q.q.length * 100)}%"></div></div>
+    <h2>${esc(c.name)}</h2><div class="row" style="justify-content:flex-start"><span class="tag t-none">weight ×${c.w}</span>${grp && grp.key === 'grid' ? '<span class="sm mut">Tip: tagging rooms fills this in</span>' : ''}</div>
+    <div class="qhow">${esc(c.how)}</div>
+    <div class="pads qpads">${pads}</div>
+    <textarea data-n="${esc(c.name)}" aria-label="Note for ${esc(c.name)}" placeholder="Note (optional)">${esc(n)}</textarea>
+    ${whoLine(h.name, c.name, 'val', {fname:'Score'})}
+    <div class="qnav"><button class="btn" data-a="qback" ${Q.i ? '' : 'disabled'}>‹ Back</button><button class="btn" data-a="qskip">Skip</button><button class="btn" data-a="close">Stop</button></div>`;
+}
+
 /* ---------- dialogs ---------- */
 function zoneSheet() {
   const h = S.cache.houses[V.house], z = V.zone; const sel = V.picked || roomsOf(h.name, V.floor, z); V.picked = sel;
@@ -490,7 +523,7 @@ const app = document.getElementById('app');
 function render() {
   const ae = document.activeElement, keep = ae && ae.dataset && (ae.dataset.n || ae.dataset.f) && {n:ae.dataset.n, f:ae.dataset.f, s:ae.selectionStart};
   let html = (!S.cfg.sheetId || !S.cfg.clientId || V.screen === 'setup') ? setup() : V.screen === 'house' ? house() : houses();
-  if (V.sheet) { const inner = ({zone:zoneSheet, sugg:suggSheet, conflicts:conflictSheet, sync:syncSheet})[V.sheet](); if (inner) html += `<div class="sheet" data-a="bg"><div role="dialog" aria-modal="true">${inner}</div></div>`; }
+  if (V.sheet) { const inner = ({zone:zoneSheet, sugg:suggSheet, conflicts:conflictSheet, sync:syncSheet, quick:quickSheet})[V.sheet](); if (inner) html += `<div class="sheet" data-a="bg"><div role="dialog" aria-modal="true">${inner}</div></div>`; }
   app.innerHTML = html;
   if (keep) { const el = app.querySelector(keep.n ? `[data-n="${CSS.escape(keep.n)}"]` : `[data-f="${CSS.escape(keep.f)}"]`); if (el) { el.focus(); try { el.setSelectionRange(keep.s, keep.s); } catch (e) {} } }
 }
@@ -518,6 +551,12 @@ app.addEventListener('click', e => {
   else if (a === 'rot') { const cur = +value(h.name, '', 'rooms', {floor:V.floor, zone:'PLANROT'}) || 0; edit(h.name, '', 'rooms', String(((cur + +b.dataset.d) % 360 + 360) % 360), 'Plan rotation', {floor:V.floor, zone:'PLANROT'}); return; }
   else if (a === 'rmplan') { const key = h.name + '|' + V.floor; S.planQueue = S.planQueue.filter(k => k !== key); idb.del(key).catch(() => {}); delete planURL[key]; edit(h.name, '', 'rooms', '', 'Plan', {floor:V.floor, zone:'PLAN'}); return; }
   else if (a === 'compass') { compassOn = false; startCompass(); return; }
+  else if (a === 'quick') openQuick(h);
+  else if (a === 'qset') { const Q = V.quick, name = Q.q[Q.i]; const was = value(h.name, name, 'val'); edit(h.name, name, 'val', +b.dataset.v, 'Score'); if (was === '') Q.done++; Q.i++; render(); return; }
+  else if (a === 'qskip') V.quick.i++;
+  else if (a === 'qback') V.quick.i = Math.max(0, V.quick.i - 1);
+  else if (a === 'qagain') { const todo = quickQueue(h, V.quick.cat).filter(n => value(h.name, n, 'val') === ''); V.quick = {cat:V.quick.cat, q:todo, i:0, done:0}; }
+  else if (a === 'qnext') { V.cat = b.dataset.c; openQuick(h); }
   else if (a === 'conflicts') V.sheet = 'conflicts';
   else if (a === 'syncsheet') V.sheet = 'sync';
   else if (a === 'syncnow') { if (!haveTok()) signIn(); else sync(); return; }
